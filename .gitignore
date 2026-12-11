@@ -1,0 +1,6 @@
+backups/
+logs/
+dryrun/
+kde-shell-manifest.json
+*.reg
+*.bak
