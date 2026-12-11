@@ -65,7 +65,7 @@ function Ensure-ParentDir([string]$File) {
 function Get-SystemChecks {
     $checks = @()
     $checks += [pscustomobject]@{ Name='C:\cygwin existe'; Ok=(Test-Path $CygwinDir) }
-    foreach ($f in @('bin\XWin.exe','bin\startxwin','bin\startkde','bin\cygstart.exe','bin\cygpath.exe','bin\plasmashell.exe','bin\bash.exe')) {
+    foreach ($f in @('bin\XWin.exe','bin\xinit.exe','bin\startxwin','bin\startkde','bin\kdeinit5.exe','bin\ksmserver.exe','bin\dbus-launch.exe','bin\cygstart.exe','bin\cygpath.exe','bin\plasmashell.exe','bin\bash.exe')) {
         $checks += [pscustomobject]@{ Name=("C:\cygwin\" + $f); Ok=(Test-Path (Join-Path $CygwinDir $f)) }
     }
     $shell = ''
@@ -145,10 +145,11 @@ function New-AutostartContent($Item) {
 function Get-WrapperContent([string]$Mode) {
     $xargs = '-fullscreen'
     if ($Mode -eq 'multiwindow') { $xargs = '-multiwindow' }
+    $cmd = "export PATH=/usr/local/bin:/usr/bin:/bin:/cygdrive/c/WINDOWS/system32; echo '=== kde-shell inicio ===' >> ~/.kde-shell.log; exec xinit -- " + $xargs + " >> ~/.kde-shell.log 2>&1"
     $lines = @(
         '@echo off',
-        'rem kde-shell.bat - gerado por KdeShellSetup; nao editar a mao',
-        ('"' + $CygwinDir + '\bin\bash.exe" --login -c "export PATH=/usr/local/bin:/usr/bin:/bin:/cygdrive/c/WINDOWS/system32; exec startxwin -- ' + $xargs + '"')
+        'rem kde-shell.bat - gerado por KdeShellSetup; nao editar a mao (xinit le ~/.xinitrc)',
+        ('"' + $CygwinDir + '\bin\bash.exe" --login -c "' + $cmd + '"')
     )
     return (($lines -join "`r`n") + "`r`n")
 }

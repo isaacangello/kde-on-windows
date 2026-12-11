@@ -37,7 +37,7 @@ powershell -ExecutionPolicy Bypass -File .\KdeShellSetup.ps1 -Action DryRun  # s
 
 ## O que é gerado ao aplicar
 
-- `C:\cygwin\kde-shell.bat` — wrapper que sobe `startxwin` com as flags do modo
+- `C:\cygwin\kde-shell.bat` — wrapper que sobe o `xinit` com as flags do modo (lê `~/.xinitrc` → `startkde`) e captura tudo em `~/.kde-shell.log`
 - `C:\cygwin\home\<usuario>\.xinitrc` — `exec startkde`
 - `~/.config/autostart\win-<nome>.desktop` — um por item marcado (`Exec=cygstart "<exe>" <args>`)
 - `backups\*.reg`, `kde-shell-manifest.json`, `logs\kde-shell.log`
