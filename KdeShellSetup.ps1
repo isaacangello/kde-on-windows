@@ -46,11 +46,35 @@ function Test-Admin {
 }
 
 function Get-CygwinHome {
+    # 1) HOME real visto pelo bash do Cygwin (ex.: /home/isaac -> C:\cygwin\home\isaac)
+    $bash = Join-Path $CygwinDir 'bin\bash.exe'
+    if (Test-Path $bash) {
+        try {
+            $h = (& $bash -lc 'echo $HOME' 2>$null | Select-Object -First 1)
+            if ($h) {
+                $hg = ([string]$h).Trim()
+                if ($hg -match '^/home/') { return (Join-Path $CygwinDir ("home\" + ($hg -replace '^/home/',''))) }
+                $cyp = Join-Path $CygwinDir 'bin\cygpath.exe'
+                if (Test-Path $cyp) {
+                    $w = (& $cyp -w $hg 2>$null | Select-Object -First 1)
+                    if ($w) { return ([string]$w).Trim() }
+                }
+            }
+        } catch {}
+    }
+    # 2) home\<USERNAME> existente
     $u = Join-Path $CygwinDir ("home\" + $env:USERNAME)
     if (Test-Path $u) { return $u }
+    # 3) primeira pasta existente em home\
     $cand = Get-ChildItem (Join-Path $CygwinDir 'home') -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($cand) { return $cand.FullPath }
+    # 4) nao existe nada: devolve home\<USERNAME> (Apply-Mode cria o diretorio)
     return $u
+}
+
+function Ensure-ParentDir([string]$File) {
+    $d = Split-Path -Parent $File
+    if ($d -and -not (Test-Path $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
 }
 
 function Get-SystemChecks {
@@ -63,6 +87,10 @@ function Get-SystemChecks {
     try { $shell = (Get-ItemProperty $ShellKey -ErrorAction Stop).Shell } catch { $shell = '<erro ao ler>' }
     $checks += [pscustomobject]@{ Name=("Winlogon\Shell atual = " + $shell); Ok=($shell -ne '') }
     $checks += [pscustomobject]@{ Name='Executando como administrador'; Ok=(Test-Admin) }
+    $hdir = Get-CygwinHome
+    $checks += [pscustomobject]@{ Name=("Home Cygwin (" + $hdir + ") existe"); Ok=(Test-Path $hdir) }
+    $prof = Test-Path (Join-Path $CygwinDir 'etc\profile')
+    $checks += [pscustomobject]@{ Name=('etc\profile presente (ausente = wrapper define PATH)'); Ok=$prof }
     return $checks
 }
 
@@ -135,7 +163,7 @@ function Get-WrapperContent([string]$Mode) {
     $lines = @(
         '@echo off',
         'rem kde-shell.bat - gerado por KdeShellSetup; nao editar a mao',
-        ('"' + $CygwinDir + '\bin\bash.exe" --login -c "exec startxwin -- ' + $xargs + '"')
+        ('"' + $CygwinDir + '\bin\bash.exe" --login -c "export PATH=/usr/local/bin:/usr/bin:/bin:/cygdrive/c/WINDOWS/system32; exec startxwin -- ' + $xargs + '"')
     )
     return (($lines -join "`r`n") + "`r`n")
 }
@@ -189,7 +217,7 @@ function Apply-Mode([string]$Mode, $SelectedItems) {
         if (Test-Path $ManifestFile) {
             $man = Get-Content -Raw -LiteralPath $ManifestFile | ConvertFrom-Json
             foreach ($f in @($man.autostartFiles)) { if (Test-Path $f) { Remove-Item $f -Force; Write-Log ("[removido] " + $f) } }
-            if ($man.xinitrcBackup -and (Test-Path $man.xinitrcBackup)) { Copy-Item $man.xinitrcBackup $xinitrc -Force; Write-Log '[xinitrc] restaurado do backup' }
+            if ($man.xinitrcBackup -and (Test-Path $man.xinitrcBackup)) { Ensure-ParentDir $xinitrc; Copy-Item $man.xinitrcBackup $xinitrc -Force; Write-Log '[xinitrc] restaurado do backup' }
         }
         if (Test-Path $WrapperBat) { Remove-Item $WrapperBat -Force; Write-Log ("[removido] " + $WrapperBat) }
         if (Test-Path $ManifestFile) { Remove-Item $ManifestFile -Force }
@@ -202,6 +230,7 @@ function Apply-Mode([string]$Mode, $SelectedItems) {
         Copy-Item $xinitrc $xinitrcBak -Force
         Write-Log ("[xinitrc backup] " + $xinitrcBak)
     }
+    Ensure-ParentDir $xinitrc
     [IO.File]::WriteAllText($xinitrc, (Get-XinitrcContent), (New-Object Text.ASCIIEncoding))
     Write-Log ("[xinitrc] " + $xinitrc)
 
@@ -397,7 +426,7 @@ $btnExit.Add_Click({ $form.Close() })
 
 $btnApply.Add_Click({
     if (-not (Test-Admin)) {
-        $r = [System.Windows.Forms.MessageBox]::Show('Aplicar exige administrador. Elevar agora (UAC)?', 'KDE Shell Setup', 'YesNo', 'Question')
+        $r = [System.Windows.Forms.MessageBox]::Show($form, 'Aplicar exige administrador. Elevar agora (UAC)?', 'KDE Shell Setup', 'YesNo', 'Question')
         if ($r -eq 'Yes') {
             Start-Process powershell.exe -Verb RunAs -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',('"' + $PSCommandPath + '"'),'-Action','Gui')
         }
@@ -408,17 +437,19 @@ $btnApply.Add_Click({
     $sel = @()
     for ($i = 0; $i -lt $clbRun.Items.Count; $i++) { if ($clbRun.GetItemChecked($i)) { $sel += $script:RunItems[$i] } }
     $msg = "Modo: " + $mode + "`r`nItens de autostart: " + $sel.Count + "`r`n`r`nA troca do Shell so vale no proximo logon.`r`nEmergencia: Ctrl+Shift+Esc -> Executar -> explorer.exe`r`n`r`nConfirmar aplicacao?"
-    $r = [System.Windows.Forms.MessageBox]::Show($msg, 'Confirmar', 'YesNo', 'Question')
+    $r = [System.Windows.Forms.MessageBox]::Show($form, $msg, 'Confirmar', 'YesNo', 'Question')
     if ($r -ne 'Yes') { return }
     try {
         Apply-Mode $mode $sel
         Add-LogLine '[ok] concluido.'
         Refresh-Status
-        $r2 = [System.Windows.Forms.MessageBox]::Show('Aplicado. Fazer logoff agora para o novo shell assumir?', 'KDE Shell Setup', 'YesNo', 'Question')
+        $r2 = [System.Windows.Forms.MessageBox]::Show($form, 'Aplicado. Fazer logoff agora para o novo shell assumir?', 'KDE Shell Setup', 'YesNo', 'Question')
         if ($r2 -eq 'Yes') { shutdown.exe /l }
     } catch {
         Add-LogLine ('[ERRO] ' + $_.Exception.Message)
-        [System.Windows.Forms.MessageBox]::Show($_.Exception.Message, 'Erro', 'OK', 'Error') | Out-Null
+        $form.TopMost = $true
+        [System.Windows.Forms.MessageBox]::Show($form, $_.Exception.Message, 'Erro', 'OK', 'Error') | Out-Null
+        $form.TopMost = $false
     }
 })
 
