@@ -17,7 +17,8 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('Gui','Check','DryRun')][string]$Action = 'Gui'
+    [ValidateSet('Gui','Check','DryRun','ApplyTest')][string]$Action = 'Gui',
+    [ValidateSet('disabled','rooted','multiwindow')][string]$TestMode = 'disabled'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -46,29 +47,13 @@ function Test-Admin {
 }
 
 function Get-CygwinHome {
-    # 1) HOME real visto pelo bash do Cygwin (ex.: /home/isaac -> C:\cygwin\home\isaac)
-    $bash = Join-Path $CygwinDir 'bin\bash.exe'
-    if (Test-Path $bash) {
-        try {
-            $h = (& $bash -lc 'echo $HOME' 2>$null | Select-Object -First 1)
-            if ($h) {
-                $hg = ([string]$h).Trim()
-                if ($hg -match '^/home/') { return (Join-Path $CygwinDir ("home\" + ($hg -replace '^/home/',''))) }
-                $cyp = Join-Path $CygwinDir 'bin\cygpath.exe'
-                if (Test-Path $cyp) {
-                    $w = (& $cyp -w $hg 2>$null | Select-Object -First 1)
-                    if ($w) { return ([string]$w).Trim() }
-                }
-            }
-        } catch {}
-    }
-    # 2) home\<USERNAME> existente
+    # home\<USERNAME> existente (caso normal)
     $u = Join-Path $CygwinDir ("home\" + $env:USERNAME)
     if (Test-Path $u) { return $u }
-    # 3) primeira pasta existente em home\
+    # primeira pasta existente em home\ (ex.: elevou com outra conta admin)
     $cand = Get-ChildItem (Join-Path $CygwinDir 'home') -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($cand) { return $cand.FullPath }
-    # 4) nao existe nada: devolve home\<USERNAME> (Apply-Mode cria o diretorio)
+    # nao existe nada: devolve home\<USERNAME> (Apply-Mode cria o diretorio)
     return $u
 }
 
@@ -204,16 +189,19 @@ function Write-AutostartFiles($SelectedItems, [string]$AutostartDir) {
 function Apply-Mode([string]$Mode, $SelectedItems) {
     Ensure-Dirs
     if (-not (Test-Admin)) { throw 'Aplicar exige administrador.' }
+    Write-Log ('[passo] Apply-Mode modo=' + $Mode + ' itens=' + @($SelectedItems).Count)
     $backups = Backup-Registry
+    Write-Log '[passo] backups ok'
     $cygHome = Get-CygwinHome
+    Write-Log ('[passo] home=' + $cygHome)
     $xinitrc = Join-Path $cygHome '.xinitrc'
     $xinitrcBak = $null
-    $autostartDir = Join-Path (Join-Path (Join-Path $cygHome '.config') 'autostart')
+    $autostartDir = Join-Path (Join-Path $cygHome '.config') 'autostart'
 
     if ($Mode -eq 'disabled') {
+        Write-Log '[passo] definindo Shell=explorer.exe'
         Set-ItemProperty -Path $ShellKey -Name 'Shell' -Value 'explorer.exe'
-        Write-Log '[shell] Winlogon\Shell = explorer.exe'
-        foreach ($b in $backups) { if ($b -like '*winlogon*') { & reg.exe import $b | Out-Null; Write-Log ("[restore] " + $b) } }
+        Write-Log '[shell] Winlogon\Shell = explorer.exe (backups .reg ficam em backups\ p/ restauracao manual)'
         if (Test-Path $ManifestFile) {
             $man = Get-Content -Raw -LiteralPath $ManifestFile | ConvertFrom-Json
             foreach ($f in @($man.autostartFiles)) { if (Test-Path $f) { Remove-Item $f -Force; Write-Log ("[removido] " + $f) } }
@@ -225,6 +213,7 @@ function Apply-Mode([string]$Mode, $SelectedItems) {
         return
     }
 
+    Write-Log ('[passo] xinitrc existe em ' + $xinitrc + ': ' + (Test-Path $xinitrc))
     if (Test-Path $xinitrc) {
         $xinitrcBak = $xinitrc + '.bak-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
         Copy-Item $xinitrc $xinitrcBak -Force
@@ -235,11 +224,13 @@ function Apply-Mode([string]$Mode, $SelectedItems) {
     Write-Log ("[xinitrc] " + $xinitrc)
 
     if (Test-Path $WrapperBat) { Copy-Item $WrapperBat ($WrapperBat + '.bak') -Force }
+    Write-Log '[passo] escrevendo wrapper'
     [IO.File]::WriteAllText($WrapperBat, (Get-WrapperContent $Mode), (New-Object Text.ASCIIEncoding))
     Write-Log ("[wrapper] " + $WrapperBat + " (modo " + $Mode + ")")
 
     $written = Write-AutostartFiles $SelectedItems $autostartDir
 
+    Write-Log '[passo] definindo Winlogon Shell'
     Set-ItemProperty -Path $ShellKey -Name 'Shell' -Value $WrapperBat
     Write-Log ("[shell] Winlogon\Shell = " + $WrapperBat)
 
@@ -286,6 +277,14 @@ if ($Action -eq 'DryRun') {
     Write-Log '[xinitrc exemplo] gravado em dryrun'
     Write-Log ("Shell atual (nao alterado): " + (Get-ItemProperty $ShellKey).Shell)
     Write-Log ("Arquivos de autostart gerados: " + $written.Count + " em " + $autoDir)
+    exit 0
+}
+
+if ($Action -eq 'ApplyTest') {
+    Write-Log ('== KdeShellSetup - ApplyTest modo=' + $TestMode + ' (console) ==')
+    $sel = @((Get-RunItems) | Where-Object DefaultChecked)
+    Apply-Mode $TestMode $sel
+    Write-Log ("Shell final: " + (Get-ItemProperty $ShellKey).Shell)
     exit 0
 }
 
